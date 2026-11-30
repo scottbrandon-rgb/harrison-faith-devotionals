@@ -22,7 +22,7 @@ That's where you and I come in, because we've received the same kind of word. Pe
 **Let Scripture tell you who the King is.**
 
 ## Application
-1. Honestly, have you been looking for a king who will serve you more than a King you will serve?
+1. If someone asked you this week who Jesus is, how much of your answer would come from Scripture, and how much from songs, movies and what you've picked up over the years?
 2. What would it look like to let Scripture correct one thing you've assumed about Jesus this week?
 
 ## Challenge
