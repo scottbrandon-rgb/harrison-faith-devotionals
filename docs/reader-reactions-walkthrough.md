@@ -1,3 +1,9 @@
+> **Hosting moved to Cloudflare on 2026-12-18.** The Netlify steps and file paths
+> below are history. The code is now in `cloudflare/`, the database is the D1
+> database `hfc-devotionals` (schema in `cloudflare/schema.sql`), and the report
+> key is the Worker secret `REACTIONS_REPORT_KEY`
+> (`npx wrangler secret put REACTIONS_REPORT_KEY`). Pushing to `main` publishes.
+
 # Reader Reactions: Where to Click
 
 The code is finished. These steps happen on websites (GitHub, Netlify, Google Analytics), not in the code. Do them in this order.
