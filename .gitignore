@@ -23,12 +23,13 @@ dist-ssr
 *.sln
 *.sw?
 
-# Local Netlify folder
-.netlify
+# Local Cloudflare files
+.wrangler
+.dev.vars
 
 # Auto-generated from markdown content — do not commit
 src/data.ts
-netlify/shared/og-data.ts
+cloudflare/og-data.ts
 
 # Parcel cache and bundle output
 .parcel-cache

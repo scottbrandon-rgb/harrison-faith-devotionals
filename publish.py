@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Harrison Faith Devotional Publisher
-Parses a .txt devotional file and publishes it to the React app on Netlify.
+Parses a .txt devotional file and publishes it to the React app on Cloudflare.
 
 Usage:
     python3 publish.py "path/to/MyDevo.txt"
@@ -339,7 +339,7 @@ def main():
         subprocess.run(['git', 'pull', '--rebase', 'origin', 'main'], cwd=PROJECT_DIR)
         subprocess.run(['git', 'push', 'origin', 'main'], cwd=PROJECT_DIR)
 
-    print(f"\n✅  Done! '{series_title}' is live on Netlify.\n")
+    print(f"\n✅  Done! '{series_title}' is pushed; Cloudflare will publish it in a minute or two.\n")
 
 
 if __name__ == '__main__':
