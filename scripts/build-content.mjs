@@ -151,7 +151,10 @@ const SERIES_CONFIG = {
   "Let Freedom Ring":      { order: 11, accent: "#A33D2E", light: "#F5E9E6", text: "#5c231a" },
   "Living on Empty":       { order: 12, accent: "#CE1B22", light: "#F4EBEB", text: "#1A1A1A" },
   "UNITY":                 { order: 13, accent: "#CE1B22", light: "#F4EBEB", text: "#1A1A1A" },
-  "Church and Politics":   { order: 14, accent: "#A33D2E", light: "#F5E9E6", text: "#5c231a" },
+  "Unity & Polity":        { order: 14, accent: "#7a6a5a", light: "#f0ece6", text: "#4a3e34" },
+  "Church and Politics":   { order: 15, accent: "#A33D2E", light: "#F5E9E6", text: "#5c231a" },
+  "The King Has Come":     { order: 16, accent: "#7a6a5a", light: "#f0ece6", text: "#4a3e34" },
+  "Return":                { order: 17, accent: "#7a6a5a", light: "#f0ece6", text: "#4a3e34" },
 
 
 };
