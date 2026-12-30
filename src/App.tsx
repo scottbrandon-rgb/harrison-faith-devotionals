@@ -1,192 +1,373 @@
-import { useState, useEffect, useContext, createContext } from "react";
-import { Routes, Route, Link, useParams, useNavigate } from "react-router-dom";
-import { Heart, ThumbsUp, Meh, type LucideIcon } from "lucide-react";
-import { allSeries, getCurrentSeries, getSeriesColor } from "./data";
-import logoBlack from "./assets/logo-black.png";
+import { useState, useEffect, useLayoutEffect, useRef, useContext, createContext, type CSSProperties, type ReactNode } from "react";
+import { Routes, Route, Link, NavLink, useParams, useLocation, useNavigationType } from "react-router-dom";
+import {
+  Heart, ThumbsUp, Meh, Sun, Moon, Share2, Lock, Check, ChevronLeft, ChevronRight,
+  ChevronDown, Search, ExternalLink, ArrowRight, ALargeSmall, type LucideIcon,
+} from "lucide-react";
+import { allSeries, getSeriesColor, type Day, type WeeklySeries } from "./data";
+import mark from "./assets/hf-mark.png";
+import { IN_TEXT, refUrl, splitRefs } from "./refs";
 
-// ─── Fonts ──────────────────────────────────────────────────────────────────
-const hSerif = "'Playfair Display', Georgia, serif";
-const hLato = "'Lato', sans-serif";
+// ─── Dates ──────────────────────────────────────────────────────────────────
+const todayISO = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
 
-// ─── Theme ──────────────────────────────────────────────────────────────────
-type Theme = { bg: string; ink: string; sub: string; accent: string; rule: string; faint: string };
-
-// Lighten a hex color toward white by `amt` (0–1). Used to lift per-series
-// accents so they read on the dark background.
-function lighten(hex: string, amt = 0.4): string {
-  const h = hex.replace("#", "");
-  if (h.length !== 6) return hex;
-  const r = parseInt(h.slice(0, 2), 16);
-  const g = parseInt(h.slice(2, 4), 16);
-  const b = parseInt(h.slice(4, 6), 16);
-  const up = (c: number) => Math.round(c + (255 - c) * amt);
-  const x = (c: number) => up(c).toString(16).padStart(2, "0");
-  return `#${x(r)}${x(g)}${x(b)}`;
-}
-
-function makeTheme(dark: boolean, accent: string): Theme {
-  return dark
-    ? { bg: "#16130F", ink: "#EBE4D8", sub: "#8F8576", accent: lighten(accent, 0.42), rule: "#2C2620", faint: "#1E1A15" }
-    : { bg: "#FBF9F6", ink: "#211D18", sub: "#998D7D", accent, rule: "#E8E1D6", faint: "#F2EDE5" };
-}
-
-const ThemeCtx = createContext<{ dark: boolean; toggle: () => void }>({ dark: false, toggle: () => {} });
-
-// ─── Helpers ────────────────────────────────────────────────────────────────
-function slugify(s: string) {
-  return s.toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "");
-}
-
-// Render inline markdown (**bold**) as React nodes. Plain text passes through.
-function renderInline(text: string) {
-  return text.split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
-    part.startsWith("**") && part.endsWith("**")
-      ? <strong key={i}>{part.slice(2, -2)}</strong>
-      : part
-  );
-}
-
-function formatDate(dateStr: string | null, opts: Intl.DateTimeFormatOptions = { month: "short", day: "numeric", year: "numeric" }) {
-  if (!dateStr) return null;
-  // Parse as local date to avoid timezone offset shifting the day
-  const [y, m, d] = dateStr.split("-").map(Number);
+// Parse as a local date so the timezone can't shift the day.
+function fmt(iso: string | null, opts: Intl.DateTimeFormatOptions) {
+  if (!iso) return "";
+  const [y, m, d] = iso.split("-").map(Number);
   return new Date(y, m - 1, d).toLocaleDateString("en-US", opts);
 }
+const longDate = (iso: string | null) => fmt(iso, { weekday: "long", month: "long", day: "numeric" });
+const isOpen = (day: Day, today: string) => (day.publishDate ?? "") <= today;
 
-function weekDateRange(publishDate: string | null) {
-  if (!publishDate) return null;
-  const [y, m, d] = publishDate.split("-").map(Number);
-  const start = new Date(y, m - 1, d);
-  const end = new Date(y, m - 1, d + 4);
-  const startStr = start.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-  const endStr = end.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
-  return `${startStr} – ${endStr}`;
+// Some older weeks reuse a date, so those are labelled "Day 1, Day 2" instead.
+const hasOwnDates = (week: WeeklySeries) => new Set(week.days.map((d) => d.publishDate)).size === week.days.length;
+
+function opensOn(iso: string | null, today: string) {
+  const away = Math.round((Date.parse(iso ?? today) - Date.parse(today)) / 86_400_000);
+  if (away === 1) return "tomorrow";
+  return fmt(iso, away < 7 ? { weekday: "long" } : { month: "long", day: "numeric" });
 }
 
-const ORDINALS = ["One", "Two", "Three", "Four", "Five", "Six", "Seven"];
-const ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII"];
+function weekRange(week: WeeklySeries) {
+  const first = week.days[0]?.publishDate ?? null;
+  const last = week.days[week.days.length - 1]?.publishDate ?? null;
+  if (!first || !last) return "";
+  if (first === last) return fmt(first, { month: "short", day: "numeric", year: "numeric" });
+  return `${fmt(first, { month: "short", day: "numeric" })} – ${fmt(last, { month: "short", day: "numeric", year: "numeric" })}`;
+}
 
-// ─── Icons ────────────────────────────────────────────────────────────────────
-function ChevronRight({ color = "currentColor", size = 14 }: { color?: string; size?: number }) {
+// ─── Content lookups ────────────────────────────────────────────────────────
+type Entry = { week: WeeklySeries; day: Day };
+const weeks = allSeries.flatMap((s) => s.weeks);
+const entries: Entry[] = weeks.flatMap((week) => week.days.map((day) => ({ week, day })));
+const keyOf = (week: WeeklySeries, day: Day) => `${week.slug}/${day.day}`;
+const pathOf = (week: WeeklySeries, day: Day) => `/read/${keyOf(week, day)}`;
+
+/** Today's devotional, or the newest one already published (weekends). */
+function latestEntry(today: string): Entry {
+  const open = entries.filter((e) => e.day.publishDate && e.day.publishDate <= today);
+  open.sort((a, b) => b.day.publishDate!.localeCompare(a.day.publishDate!));
+  return open[0] ?? entries[0];
+}
+
+function minutes(day: Day) {
+  const words = [...day.devotional, ...day.questions, day.challenge, day.prayer].join(" ").split(/\s+/).length;
+  return Math.max(1, Math.round(words / 200));
+}
+
+// A few references already end in "ESV"; drop it so it is not printed twice.
+const bareRef = (reference: string | null) => (reference ?? "").replace(/\s+\(?(ESV|CSB|NLT|GNT|NIV|KJV|NKJV|NASB)\)?$/i, "");
+
+// ─── Color ──────────────────────────────────────────────────────────────────
+// Keep each series' hue, but darken (or lighten) it until text is readable.
+const channels = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+function luminance(hex: string) {
+  const [r, g, b] = channels(hex).map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+function contrast(a: string, b: string) {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+function readable(hex: string, background: string) {
+  const toward = luminance(background) > 0.5 ? 0 : 255;
+  let color = hex;
+  for (let amount = 0.04; amount <= 1 && contrast(color, background) < 4.6; amount += 0.04) {
+    color = "#" + channels(hex)
+      .map((c) => Math.round(c + (toward - c) * amount).toString(16).padStart(2, "0"))
+      .join("");
+  }
+  return color;
+}
+function accentVars(sermonSeries?: string): CSSProperties {
+  const base = sermonSeries ? getSeriesColor(sermonSeries).accent : "#7a6a5a";
+  return { "--accent-l": readable(base, "#f3eee6"), "--accent-d": readable(base, "#231e18") } as CSSProperties;
+}
+
+// ─── Saved on this device ───────────────────────────────────────────────────
+function load<T>(key: string, fallback: T): T {
+  try { return JSON.parse(localStorage.getItem(key) ?? "") as T; } catch { return fallback; }
+}
+function save(key: string, value: unknown) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage unavailable */ }
+}
+const READ_STORE = "hf-read";
+const TEXT_STORE = "hf-text";
+const TEXT_SIZES = [1, 1.14, 1.28];
+const loadRead = () => new Set(load<string[]>(READ_STORE, []));
+
+// ─── Theme ──────────────────────────────────────────────────────────────────
+const ThemeCtx = createContext<{ dark: boolean; toggle: () => void }>({ dark: false, toggle: () => {} });
+
+// ─── Text rendering ─────────────────────────────────────────────────────────
+// Links, **bold**, *italic* and bare web addresses, so no raw symbols show.
+const INLINE = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*]+)\*\*|\*([^*\s](?:[^*]*[^*\s])?)\*|(?<![\w/])_([^_]+)_(?![\w/])|(https?:\/\/[^\s)\]]*[^\s)\].,;:!?"'])/g;
+const prettyUrl = (s: string) => s.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
+
+/** Every Scripture reference in a run of plain text becomes a ref.ly link. */
+function refs(text: string, at: number): ReactNode[] {
+  const out: ReactNode[] = [];
+  let last = 0;
+  for (const m of text.matchAll(IN_TEXT)) {
+    const url = refUrl(m[0]);
+    if (!url) continue;
+    out.push(text.slice(last, m.index), <a key={`r${at}-${m.index}`} href={url} target="_blank" rel="noreferrer" className="hf-inref">{m[0]}</a>);
+    last = m.index + m[0].length;
+  }
+  out.push(text.slice(last));
+  return out;
+}
+
+function inline(text: string): ReactNode[] {
+  const out: ReactNode[] = [];
+  let last = 0;
+  for (const m of text.matchAll(INLINE)) {
+    const [all, linkText, linkUrl, bold, star, under, bare] = m;
+    const key = m.index;
+    out.push(...refs(text.slice(last, m.index), last));
+    if (linkUrl) out.push(<a key={key} href={linkUrl}>{prettyUrl(linkText)}</a>);
+    else if (bold) out.push(<strong key={key}>{refs(bold, key)}</strong>);
+    else if (bare) out.push(<a key={key} href={bare}>{prettyUrl(bare)}</a>);
+    else out.push(<em key={key}>{refs(star ?? under, key)}</em>);
+    last = m.index + all.length;
+  }
+  out.push(...refs(text.slice(last), last));
+  return out;
+}
+
+const BULLET = /^[-•]\s+/;
+
+function Block({ text, dropCap }: { text: string; dropCap?: boolean }) {
+  const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+  const firstBullet = lines.findIndex((l) => BULLET.test(l));
+  if (firstBullet >= 0 && lines.slice(firstBullet).every((l) => BULLET.test(l))) {
+    return (
+      <>
+        {firstBullet > 0 && <p>{inline(lines.slice(0, firstBullet).join(" "))}</p>}
+        <ul>{lines.slice(firstBullet).map((l, i) => <li key={i}>{inline(l.replace(BULLET, ""))}</li>)}</ul>
+      </>
+    );
+  }
+  if (lines[0]?.startsWith("> ")) return <blockquote>{inline(lines.map((l) => l.replace(/^>\s?/, "")).join(" "))}</blockquote>;
+  if (/^-{3,}$/.test(text.trim())) return <hr />;
+  const takeaway = text.trim().match(/^\*\*([^*]+)\*\*$/);
+  if (takeaway) return <p className="hf-takeaway">{takeaway[1]}</p>;
+  return <p className={dropCap && /^[A-Za-z]/.test(text) ? "hf-dropcap" : undefined}>{inline(lines.join(" "))}</p>;
+}
+
+function Rich({ text, dropCap }: { text: string | string[]; dropCap?: boolean }) {
+  const blocks = (Array.isArray(text) ? text : text.split(/\n\s*\n/)).filter((b) => b.trim());
+  return <div className="hf-rich">{blocks.map((b, i) => <Block key={i} text={b} dropCap={dropCap && i === 0} />)}</div>;
+}
+
+// ─── Page shell ─────────────────────────────────────────────────────────────
+function useTitle(title?: string) {
+  useEffect(() => {
+    document.title = title ? `${title} · Harrison Faith Devotionals` : "Harrison Faith Devotionals";
+  }, [title]);
+}
+
+function Header() {
+  const { dark, toggle } = useContext(ThemeCtx);
   return (
-    <svg width={size} height={size} viewBox="0 0 14 14" fill="none">
-      <path d="M5 2.5L9.5 7L5 11.5" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
+    <header className="hf-header">
+      <div className="hf-header-inner">
+        <Link to="/" className="hf-brand" aria-label="Harrison Faith Devotionals, today">
+          <img src={mark} alt="" />
+          <span><b>Harrison Faith</b><small>Devotionals</small></span>
+        </Link>
+        <nav className="hf-nav" aria-label="Main">
+          <NavLink to="/" end className="hf-nav-today"><span>Today</span></NavLink>
+          <NavLink to="/series"><span>Library</span></NavLink>
+          <button type="button" className="hf-icon" onClick={toggle} aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}>
+            {dark ? <Sun size={20} strokeWidth={1.6} /> : <Moon size={20} strokeWidth={1.6} />}
+          </button>
+        </nav>
+      </div>
+    </header>
   );
 }
 
-function ChevronLeft({ color = "currentColor", size = 14 }: { color?: string; size?: number }) {
+function Footer() {
   return (
-    <svg width={size} height={size} viewBox="0 0 14 14" fill="none">
-      <path d="M9 2.5L4.5 7L9 11.5" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
+    <footer className="hf-footer">
+      <b>Harrison Faith Church</b>
+      <a href="https://harrisonfaith.church">harrisonfaith.church</a>
+      <a href="https://harrisonfaith.church/faith-family-devo">Faith Family Devotional</a>
+    </footer>
   );
 }
 
-function LockIcon({ size = 13, color = "#c0b8b0" }: { size?: number; color?: string }) {
+function Page({ series, children }: { series?: string; children: ReactNode }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 13 13" fill="none">
-      <rect x="2.5" y="5.5" width="8" height="6" rx="1.5" stroke={color} strokeWidth="1.3" />
-      <path d="M4.5 5.5V3.5a2 2 0 0 1 4 0v2" stroke={color} strokeWidth="1.3" strokeLinecap="round" />
-    </svg>
+    <div className="hf" style={accentVars(series)}>
+      <a className="hf-skip" href="#main">Skip to content</a>
+      <Header />
+      <main id="main" className="hf-main">{children}</main>
+      <Footer />
+    </div>
   );
 }
 
-// ─── Theme toggle ─────────────────────────────────────────────────────────────
-function ThemeToggle({ dark, toggle, t }: { dark: boolean; toggle: () => void; t: Theme }) {
+// ─── Day rows (home and library share these) ────────────────────────────────
+function DayRows({ week, today, read }: { week: WeeklySeries; today: string; read: Set<string> }) {
+  const dated = hasOwnDates(week);
   return (
-    <button
-      onClick={toggle}
-      aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
-      title={dark ? "Light mode" : "Dark mode"}
-      style={{ background: "none", border: "none", cursor: "pointer", padding: 0, display: "flex", alignItems: "center", color: t.sub }}
-    >
-      {dark ? (
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3">
-          <circle cx="8" cy="8" r="3.1" />
-          <g strokeLinecap="round">
-            <line x1="8" y1="1" x2="8" y2="2.6" /><line x1="8" y1="13.4" x2="8" y2="15" />
-            <line x1="1" y1="8" x2="2.6" y2="8" /><line x1="13.4" y1="8" x2="15" y2="8" />
-            <line x1="3.1" y1="3.1" x2="4.2" y2="4.2" /><line x1="11.8" y1="11.8" x2="12.9" y2="12.9" />
-            <line x1="12.9" y1="3.1" x2="11.8" y2="4.2" /><line x1="4.2" y1="11.8" x2="3.1" y2="12.9" />
-          </g>
-        </svg>
-      ) : (
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3">
-          <path d="M13 9.6A5.5 5.5 0 0 1 6.4 3 5.5 5.5 0 1 0 13 9.6z" strokeLinejoin="round" />
-        </svg>
+    <ol className="hf-days">
+      {week.days.map((day) => {
+        const open = isOpen(day, today);
+        const now = day.publishDate === today;
+        const done = read.has(keyOf(week, day));
+        const cls = `hf-row${now ? " is-now" : ""}${open ? "" : " is-locked"}`;
+        const inner = (
+          <>
+            <span className="hf-dow">{dated ? fmt(day.publishDate, { weekday: "short" }) : "Day"}<b>{dated ? fmt(day.publishDate, { day: "numeric" }) : day.day}</b></span>
+            <span className="hf-row-text">
+              <span className="hf-row-title">{day.title}</span>
+              <span className="hf-row-ref">{bareRef(day.scripture.reference)}</span>
+            </span>
+            <span className="hf-state">
+              {!open ? <Lock size={16} aria-label={`Opens ${longDate(day.publishDate)}`} />
+                : done ? <><Check size={16} aria-hidden="true" /> Read</>
+                : now ? <span className="hf-badge">Today</span>
+                : <ChevronRight size={18} aria-hidden="true" />}
+            </span>
+          </>
+        );
+        return (
+          <li key={day.day}>
+            {open ? <Link to={pathOf(week, day)} className={cls}>{inner}</Link> : <div className={cls}>{inner}</div>}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+// ─── Home: today first ──────────────────────────────────────────────────────
+function HomePage() {
+  const today = todayISO();
+  const { week, day } = latestEntry(today);
+  const [read] = useState(loadRead);
+  useTitle();
+  const isToday = day.publishDate === today;
+  const done = read.has(keyOf(week, day));
+  const verse = week.days.find((d) => d.memoryVerse)?.memoryVerse;
+  const earlier = weeks
+    .filter((w) => (w.days[0]?.publishDate ?? "") < (week.days[0]?.publishDate ?? ""))
+    .sort((a, b) => (b.days[0]?.publishDate ?? "").localeCompare(a.days[0]?.publishDate ?? ""))
+    .slice(0, 3);
+
+  return (
+    <Page series={week.sermonSeries}>
+      <section className="hf-today">
+        <p className="hf-eyebrow">{isToday ? "Today" : "Latest"} · {longDate(day.publishDate)}</p>
+        <h1>{day.title}</h1>
+        <p className="hf-meta">{week.title} · Day {day.day} of {week.days.length} · {minutes(day)} min read</p>
+        {day.scripture.text && <blockquote>“{day.scripture.text}”</blockquote>}
+        {day.scripture.reference && <p className="hf-cite">{bareRef(day.scripture.reference)} · {day.scripture.translation}</p>}
+        <Link to={pathOf(week, day)} className="hf-button">
+          {done ? "Read it again" : isToday ? "Read today’s devotional" : "Read this devotional"}
+          <ArrowRight size={18} aria-hidden="true" />
+        </Link>
+      </section>
+
+      <section>
+        <h2 className="hf-h2">This week</h2>
+        <p className="hf-meta">{week.sermonSeries} · {week.title}</p>
+        <DayRows week={week} today={today} read={read} />
+      </section>
+
+      {verse && (
+        <section className="hf-card">
+          <h2 className="hf-label">This week’s memory verse</h2>
+          <p className="hf-verse">“{verse.text}”</p>
+          <RefLinks reference={bareRef(verse.reference)} />
+        </section>
       )}
+
+      {earlier.length > 0 && (
+        <section>
+          <h2 className="hf-h2">Catch up</h2>
+          <ul className="hf-weeks-list">
+            {earlier.map((w) => (
+              <li key={w.slug}>
+                <Link to={pathOf(w, w.days[0])}>
+                  <span className="hf-row-text">
+                    <span className="hf-row-title">{w.title}</span>
+                    <span className="hf-row-ref">{w.sermonSeries} · {weekRange(w)}</span>
+                  </span>
+                  <ChevronRight size={18} aria-hidden="true" />
+                </Link>
+              </li>
+            ))}
+          </ul>
+          <Link to="/series" className="hf-textlink">Browse all {entries.length} devotionals <ArrowRight size={16} aria-hidden="true" /></Link>
+        </section>
+      )}
+    </Page>
+  );
+}
+
+// ─── Reading tools ──────────────────────────────────────────────────────────
+function TextSizeButton() {
+  const [size, setSize] = useState(() => load<number>(TEXT_STORE, 0) % TEXT_SIZES.length);
+  useLayoutEffect(() => {
+    document.documentElement.style.setProperty("--reading", String(TEXT_SIZES[size]));
+    save(TEXT_STORE, size);
+  }, [size]);
+  return (
+    <button type="button" className="hf-tool" onClick={() => setSize((s) => (s + 1) % TEXT_SIZES.length)}
+      aria-label={`Text size ${size + 1} of ${TEXT_SIZES.length}. Change text size.`}>
+      <ALargeSmall size={18} aria-hidden="true" /> Text
     </button>
   );
 }
 
-// ─── Share Button ─────────────────────────────────────────────────────────────
-function ShareButton({ title, text, url, t }: { title: string; text: string; url: string; t: Theme }) {
-  const [copied, setCopied] = useState(false);
-
-  async function handleShare() {
+function ShareButton({ title, text, url }: { title: string; text: string; url: string }) {
+  const [toast, setToast] = useState("");
+  async function share() {
     if (navigator.share) {
       try { await navigator.share({ title, text, url }); } catch { /* cancelled */ }
-    } else {
-      await navigator.clipboard.writeText(url);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2200);
+      return;
     }
+    try { await navigator.clipboard.writeText(url); setToast("Link copied"); }
+    catch { setToast("Copy the link from the address bar"); }
+    setTimeout(() => setToast(""), 2400);
   }
-
   return (
-    <button
-      onClick={handleShare}
-      aria-label="Share this devotional"
-      title={copied ? "Link copied!" : "Share this devotional"}
-      style={{ background: "none", border: "none", cursor: "pointer", padding: 0, display: "flex", alignItems: "center", color: copied ? t.accent : t.sub }}
-    >
-      {copied ? (
-        <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.5">
-          <path d="M2.5 7.5L6 11L12.5 4" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      ) : (
-        <svg width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.3">
-          <circle cx="11.5" cy="3" r="1.8" />
-          <circle cx="11.5" cy="12" r="1.8" />
-          <circle cx="3.5" cy="7.5" r="1.8" />
-          <line x1="9.76" y1="3.9" x2="5.24" y2="6.6" strokeLinecap="round" />
-          <line x1="9.76" y1="11.1" x2="5.24" y2="8.4" strokeLinecap="round" />
-        </svg>
-      )}
-    </button>
+    <>
+      <button type="button" className="hf-tool" onClick={share}><Share2 size={16} aria-hidden="true" /> Share</button>
+      <div role="status" className={`hf-toast${toast ? " is-on" : ""}`}>{toast}</div>
+    </>
   );
 }
 
-// ─── Reactions ────────────────────────────────────────────────────────────────
-// Anonymous one-tap feedback at the end of each devotional. Each tap is saved
-// to Netlify Database (via a Netlify Function) and sent to GA4 as an event.
-
+// ─── Reactions ──────────────────────────────────────────────────────────────
+// Anonymous one-tap feedback. Each tap is saved by the Worker and sent to GA4.
 declare global {
   interface Window { gtag?: (...args: unknown[]) => void }
 }
 
 // Stored keys stay stable even if labels change, so past data lines up.
 type ReactionKey = "spoke" | "helpful" | "not_today";
-
 const REACTIONS: { key: ReactionKey; label: string; Icon: LucideIcon }[] = [
   { key: "spoke", label: "This was for me today", Icon: Heart },
   { key: "helpful", label: "Helpful", Icon: ThumbsUp },
   { key: "not_today", label: "Not for me today", Icon: Meh },
 ];
-
 const REACTIONS_STORE = "hf-reactions";
 const VISITOR_STORE = "hf-visitor";
-
-function readReactions(): Record<string, ReactionKey> {
-  try { return JSON.parse(localStorage.getItem(REACTIONS_STORE) ?? "{}"); } catch { return {}; }
-}
 
 function getVisitorId(): string {
   try {
     const existing = localStorage.getItem(VISITOR_STORE);
     if (existing) return existing;
-  } catch { /* storage unavailable — fall through to a one-off id */ }
+  } catch { /* storage unavailable: use a one-off id */ }
   let id: string;
   if (typeof crypto.randomUUID === "function") {
     id = crypto.randomUUID();
@@ -202,9 +383,9 @@ function getVisitorId(): string {
   return id;
 }
 
-function ReactionBar({ slug, day, title, t }: { slug: string; day: number; title: string; t: Theme }) {
-  const pageKey = `${slug}/${day}`;
-  const [selected, setSelected] = useState<ReactionKey | null>(() => readReactions()[pageKey] ?? null);
+function ReactionBar({ week, day, today }: { week: WeeklySeries; day: Day; today: string }) {
+  const pageKey = keyOf(week, day);
+  const [selected, setSelected] = useState<ReactionKey | null>(() => load<Record<string, ReactionKey>>(REACTIONS_STORE, {})[pageKey] ?? null);
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
 
   async function choose(key: ReactionKey) {
@@ -212,22 +393,15 @@ function ReactionBar({ slug, day, title, t }: { slug: string; day: number; title
     const previous = selected;
     setSelected(key);
     setStatus("saving");
-
-    window.gtag?.("event", "devotional_reaction", {
-      reaction: key,
-      series: slug,
-      day,
-      devotional_title: title,
-    });
-
+    window.gtag?.("event", "devotional_reaction", { reaction: key, series: week.slug, day: day.day, devotional_title: day.title });
     try {
       const res = await fetch("/.netlify/functions/reactions", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ slug, day, reaction: key, visitorId: getVisitorId() }),
+        body: JSON.stringify({ slug: week.slug, day: day.day, reaction: key, visitorId: getVisitorId() }),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      try { localStorage.setItem(REACTIONS_STORE, JSON.stringify({ ...readReactions(), [pageKey]: key })); } catch { /* ignore */ }
+      save(REACTIONS_STORE, { ...load<Record<string, ReactionKey>>(REACTIONS_STORE, {}), [pageKey]: key });
       setStatus("saved");
     } catch {
       setSelected(previous);
@@ -235,480 +409,330 @@ function ReactionBar({ slug, day, title, t }: { slug: string; day: number; title
     }
   }
 
-  const note =
-    status === "error" ? "Something went wrong. Please try again."
-    : selected ? "Thank you for sharing."
-    : "";
-
   return (
-    <div style={{ margin: "36px 26px 0", textAlign: "center" }}>
-      <Label t={t} center>How did today’s devotional land?</Label>
-      <div role="group" aria-label="Your response to this devotional" style={{ display: "grid", gridTemplateColumns: `repeat(${REACTIONS.length}, 1fr)`, gap: 6, maxWidth: 320, margin: "0 auto" }}>
-        {REACTIONS.map(({ key, label, Icon }) => {
-          const on = selected === key;
-          return (
-            <button
-              key={key}
-              type="button"
-              onClick={() => choose(key)}
-              aria-pressed={on}
-              disabled={status === "saving"}
-              style={{
-                background: "none",
-                border: "none",
-                padding: "4px 2px",
-                cursor: status === "saving" ? "default" : "pointer",
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                gap: 8,
-                color: on ? t.accent : t.sub,
-                opacity: selected && !on ? 0.7 : 1,
-                transition: "color 160ms ease, opacity 160ms ease",
-              }}
-            >
-              <span style={{
-                width: 46,
-                height: 46,
-                borderRadius: "50%",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                border: `1px solid ${on ? t.accent : t.rule}`,
-                background: on ? t.faint : "transparent",
-                transition: "border-color 160ms ease, background 160ms ease",
-              }}>
-                <Icon size={19} strokeWidth={on ? 1.9 : 1.4} aria-hidden="true" />
-              </span>
-              <span style={{ fontFamily: hLato, fontWeight: 400, fontSize: 11, letterSpacing: "0.04em", lineHeight: 1.35 }}>
-                {label}
-              </span>
-            </button>
-          );
-        })}
+    <section className="hf-react">
+      <h2>{day.publishDate === today ? "How did today’s devotional land?" : "How did this devotional land?"}</h2>
+      <div role="group" aria-label="Your response to this devotional" className="hf-react-grid">
+        {REACTIONS.map(({ key, label, Icon }) => (
+          <button key={key} type="button" onClick={() => choose(key)} aria-pressed={selected === key} disabled={status === "saving"}>
+            <Icon size={22} strokeWidth={selected === key ? 2.2 : 1.5} aria-hidden="true" />
+            {label}
+          </button>
+        ))}
       </div>
-      <p aria-live="polite" style={{ fontFamily: hSerif, fontStyle: "italic", fontSize: 13, color: status === "error" ? t.ink : t.sub, minHeight: 20, marginTop: 14 }}>
-        {note}
+      <p aria-live="polite" className="hf-react-note">
+        {status === "error" ? "Something went wrong. Please try again." : selected ? "Thank you for sharing." : ""}
       </p>
-    </div>
+    </section>
   );
 }
 
-// ─── Ornament & Label ───────────────────────────────────────────────────────
-function Ornament({ t, on = true }: { t: Theme; on?: boolean }) {
-  if (!on) return <div style={{ width: 80, height: 1, background: t.rule, margin: "26px auto" }} />;
+// ─── Reading page ───────────────────────────────────────────────────────────
+function WeekStrip({ week, current, today, read }: { week: WeeklySeries; current: number; today: string; read: Set<string> }) {
+  const dated = hasOwnDates(week);
   return (
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 12, margin: "26px 0" }}>
-      <div style={{ width: 48, height: 1, background: t.rule }} />
-      <div style={{ width: 6, height: 6, background: t.accent, transform: "rotate(45deg)" }} />
-      <div style={{ width: 48, height: 1, background: t.rule }} />
-    </div>
+    <nav className="hf-strip" aria-label="Days this week">
+      {week.days.map((d) => {
+        const weekday = dated ? fmt(d.publishDate, { weekday: "short" }) : "Day";
+        if (!isOpen(d, today)) {
+          return (
+            <span key={d.day} className="is-locked">{weekday}<b><Lock size={14} aria-label="Not open yet" /></b></span>
+          );
+        }
+        return (
+          <Link key={d.day} to={pathOf(week, d)} aria-current={d.day === current ? "page" : undefined} aria-label={`${dated ? longDate(d.publishDate) : `Day ${d.day}`}: ${d.title}`}>
+            {weekday}
+            <b>{dated ? fmt(d.publishDate, { day: "numeric" }) : d.day}{read.has(keyOf(week, d)) && d.day !== current && <Check size={13} aria-label="Read" />}</b>
+          </Link>
+        );
+      })}
+    </nav>
   );
 }
 
-function Label({ t, center, children }: { t: Theme; center?: boolean; children: React.ReactNode }) {
+function Pager({ week, day, today }: { week: WeeklySeries; day: Day; today: string }) {
+  const prev = week.days.find((d) => d.day === day.day - 1);
+  const next = week.days.find((d) => d.day === day.day + 1);
+  const dated = hasOwnDates(week);
+  const nameOf = (d: Day) => (dated ? fmt(d.publishDate, { weekday: "long" }) : `Day ${d.day}`);
+
   return (
-    <p style={{ fontFamily: hLato, fontWeight: 400, fontSize: 10, letterSpacing: "0.26em", textTransform: "uppercase", color: t.accent, textAlign: center ? "center" : "left", marginBottom: 16 }}>
-      {children}
+    <nav className="hf-pager" aria-label="More devotionals">
+      {prev ? (
+        <Link to={pathOf(week, prev)}><small><ChevronLeft size={14} aria-hidden="true" /> {nameOf(prev)}</small><span>{prev.title}</span></Link>
+      ) : (
+        <Link to="/"><small><ChevronLeft size={14} aria-hidden="true" /> Home</small><span>This week</span></Link>
+      )}
+      {!next ? (
+        <Link to="/series" className="is-next"><small>Week complete <ChevronRight size={14} aria-hidden="true" /></small><span>Browse the library</span></Link>
+      ) : isOpen(next, today) ? (
+        <Link to={pathOf(week, next)} className="is-next"><small>{nameOf(next)} <ChevronRight size={14} aria-hidden="true" /></small><span>{next.title}</span></Link>
+      ) : (
+        <div className="is-next is-locked"><small><Lock size={12} aria-hidden="true" /> <span className="sr-only">Opens </span>{opensOn(next.publishDate, today)}</small><span>{next.title}</span></div>
+      )}
+    </nav>
+  );
+}
+
+function RefLinks({ reference, translation }: { reference: string; translation?: string | null }) {
+  return (
+    <p className="hf-refs">
+      {splitRefs(reference, translation ?? "ESV").map((r) =>
+        r.url ? (
+          <a key={r.label} href={r.url} target="_blank" rel="noreferrer" className="hf-refchip">
+            {r.label} <ExternalLink size={13} aria-hidden="true" />
+            <span className="sr-only">(opens on ref.ly)</span>
+          </a>
+        ) : (
+          <span key={r.label} className="hf-version">{r.label}</span>
+        ),
+      )}
+      {translation && <span className="hf-version">{translation}</span>}
     </p>
   );
 }
 
-// ─── Nav ──────────────────────────────────────────────────────────────────────
-function Nav({ t, dark, toggle, share }: { t: Theme; dark: boolean; toggle: () => void; share?: React.ReactNode }) {
+function Reading({ week, day }: Entry) {
+  const today = todayISO();
+  const [read, setRead] = useState(loadRead);
+  const end = useRef<HTMLDivElement>(null);
+  const { translation, text } = day.scripture;
+  const reference = bareRef(day.scripture.reference);
+  const current = latestEntry(today).week.slug === week.slug;
+  useTitle(day.title);
+
+  // Mark as read once the reader actually reaches the end of the prayer.
+  useEffect(() => {
+    const node = end.current;
+    if (!node) return;
+    const watcher = new IntersectionObserver(([hit]) => {
+      if (!hit.isIntersecting) return;
+      const next = loadRead().add(keyOf(week, day));
+      save(READ_STORE, [...next]);
+      setRead(next);
+      watcher.disconnect();
+    });
+    watcher.observe(node);
+    return () => watcher.disconnect();
+  }, [week, day]);
+
   return (
-    <header style={{
-      position: "sticky",
-      top: 0,
-      zIndex: 10,
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "space-between",
-      padding: "14px 22px",
-      borderBottom: `1px solid ${t.rule}`,
-      background: t.bg,
-    }}>
-      <Link to="/" style={{ display: "flex", alignItems: "center", gap: 10, textDecoration: "none" }}>
-        <img src={logoBlack} alt="Harrison Faith" style={{ height: 26, width: "auto", filter: dark ? "invert(1)" : "none", opacity: 0.9 }} />
-        <span style={{ fontFamily: hLato, fontWeight: 400, fontSize: 10, letterSpacing: "0.18em", textTransform: "uppercase", color: t.sub }}>
-          Weekly Devotionals
-        </span>
-      </Link>
-      <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
-        {share}
-        <ThemeToggle dark={dark} toggle={toggle} t={t} />
-        <Link to="/series" style={{ fontFamily: hLato, fontWeight: 400, fontSize: 10, letterSpacing: "0.14em", textTransform: "uppercase", color: t.accent, textDecoration: "none" }}>
-          Series
+    <Page series={week.sermonSeries}>
+      <div className="hf-toolbar">
+        <Link to={current ? "/" : "/series"} className="hf-back">
+          <ChevronLeft size={18} aria-hidden="true" /> {current ? "This week" : "Library"}
         </Link>
-      </div>
-    </header>
-  );
-}
-
-// ─── Landing Page (Direction A — Quiet Editorial) ─────────────────────────────
-function LandingPage() {
-  const { dark, toggle } = useContext(ThemeCtx);
-  const series = getCurrentSeries();
-  const color = getSeriesColor(series.sermonSeries);
-  const t = makeTheme(dark, color.accent);
-  const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
-  const range = weekDateRange(series.days[0]?.publishDate ?? null);
-  const mv = series.days.find((d) => d.memoryVerse)?.memoryVerse ?? null;
-
-  return (
-    <div style={{ background: t.bg, minHeight: "100vh" }}>
-      <Nav t={t} dark={dark} toggle={toggle} />
-
-      <div style={{ padding: "44px 24px 36px" }}>
-        <p style={{ fontFamily: hLato, fontWeight: 400, fontSize: 10, letterSpacing: "0.22em", textTransform: "uppercase", color: t.accent, marginBottom: 16 }}>
-          {series.sermonSeries} · This Week
-        </p>
-        <h1 style={{ fontFamily: hSerif, fontWeight: 500, fontSize: 40, lineHeight: 1.12, letterSpacing: "-0.015em", color: t.ink, marginBottom: 18 }}>
-          {series.title}
-        </h1>
-        <p style={{ fontFamily: hLato, fontWeight: 300, fontSize: 12.5, letterSpacing: "0.04em", color: t.sub }}>
-          A {series.days.length}-day devotional{range ? ` · ${range}` : ""}
-        </p>
-      </div>
-
-      <div style={{ margin: "0 24px", height: 1, background: t.rule }} />
-
-      <div style={{ padding: "8px 24px 48px" }}>
-        {series.days.map((day, i) => {
-          const locked = (day.publishDate ?? "") > today;
-          const row = (
-            <div style={{ display: "flex", alignItems: "baseline", gap: 18, padding: "20px 0", borderBottom: i < series.days.length - 1 ? `1px solid ${t.rule}` : "none", opacity: locked ? 0.42 : 1 }}>
-              <span style={{ fontFamily: hSerif, fontWeight: 500, fontStyle: "italic", fontSize: 15, color: t.accent, width: 20, flexShrink: 0 }}>{day.day}</span>
-              <div style={{ flex: 1 }}>
-                <p style={{ fontFamily: hSerif, fontWeight: 500, fontSize: 18.5, lineHeight: 1.3, color: t.ink, marginBottom: 5 }}>{day.title}</p>
-                <p style={{ fontFamily: hLato, fontWeight: 300, fontSize: 11.5, letterSpacing: "0.08em", color: t.sub }}>{day.scripture.reference}</p>
-              </div>
-              <span style={{ fontFamily: hLato, fontWeight: 300, fontSize: 10, letterSpacing: "0.12em", textTransform: "uppercase", color: locked ? t.sub : t.accent }}>{locked ? "Soon" : "Read"}</span>
-            </div>
-          );
-          return locked ? (
-            <div key={day.day}>{row}</div>
-          ) : (
-            <Link key={day.day} to={`/read/${series.slug}/${day.day}`} style={{ textDecoration: "none", display: "block" }}>{row}</Link>
-          );
-        })}
-      </div>
-
-      {mv && (
-        <div style={{ padding: "0 24px 48px" }}>
-          <p style={{ fontFamily: hSerif, fontStyle: "italic", fontSize: 13.5, color: t.sub, lineHeight: 1.6 }}>“{mv.text}”</p>
-          <p style={{ fontFamily: hLato, fontWeight: 300, fontSize: 10, letterSpacing: "0.16em", textTransform: "uppercase", color: t.sub, marginTop: 8 }}>Memory verse · {mv.reference}</p>
+        <div className="hf-tools">
+          <TextSizeButton />
+          <ShareButton title={`${day.title} · ${week.title}`} text={[reference, text && `“${text.length > 120 ? text.slice(0, 117) + "…" : text}”`].filter(Boolean).join(" ")} url={window.location.href} />
         </div>
+      </div>
+
+      <header className="hf-title">
+        <p className="hf-eyebrow">{week.sermonSeries} · {week.title}</p>
+        <h1>{day.title}</h1>
+        <p className="hf-meta">{longDate(day.publishDate)} · {minutes(day)} min read</p>
+      </header>
+
+      <WeekStrip week={week} current={day.day} today={today} read={read} />
+
+      {(text || reference) && (
+        <figure className="hf-scripture">
+          {text && <blockquote>“{text}”</blockquote>}
+          <figcaption>
+            <RefLinks reference={reference} translation={translation} />
+          </figcaption>
+        </figure>
       )}
-    </div>
-  );
-}
 
-// ─── Reading Page (Direction B — Liturgical Print) ────────────────────────────
-function ReadingPage() {
-  const { dark, toggle } = useContext(ThemeCtx);
-  const { slug, dayNum } = useParams();
-  useNavigate(); // kept for parity; navigation handled via <Link>
+      <article><Rich text={day.devotional} dropCap /></article>
 
-  const series = allSeries.flatMap((s) => s.weeks).find((w) => w.slug === slug);
-  const day = series?.days.find((d) => d.day === Number(dayNum));
+      {day.questions.length > 0 && (
+        <section className="hf-section">
+          <h2 className="hf-label">For reflection</h2>
+          <ol className="hf-questions">
+            {day.questions.map((q, i) => (
+              <li key={i}><span aria-hidden="true">{["I", "II", "III", "IV", "V", "VI", "VII"][i] ?? i + 1}</span><span>{inline(q)}</span></li>
+            ))}
+          </ol>
+        </section>
+      )}
 
-  if (!series || !day) {
-    const tnf = makeTheme(dark, "#7a6a5a");
-    return <div style={{ background: tnf.bg, minHeight: "100vh", color: tnf.ink, fontFamily: hLato, padding: 40 }}>Not found.</div>;
-  }
+      {day.challenge && (
+        <section className="hf-section hf-card">
+          <h2 className="hf-label">Today’s challenge</h2>
+          <Rich text={day.challenge} />
+        </section>
+      )}
 
-  const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
-  const color = getSeriesColor(series.sermonSeries);
-  const t = makeTheme(dark, color.accent);
-  const prevDay = series.days.find((d) => d.day === day.day - 1);
-  const nextDay = series.days.find((d) => d.day === day.day + 1);
-  const nextDayLocked = nextDay && (nextDay.publishDate ?? "") > today;
+      {day.prayer && (
+        <section className="hf-section hf-prayer">
+          <h2 className="hf-label">Prayer</h2>
+          <Rich text={day.prayer} />
+        </section>
+      )}
 
-  // Reading recipe (from the approved mockup): centered, drop cap, ornaments, 18px body.
-  const ta: React.CSSProperties["textAlign"] = "center";
-  const body: React.CSSProperties = { fontFamily: hSerif, fontSize: 18, lineHeight: 1.78, color: t.ink, marginBottom: 21 };
-
-  if ((day.publishDate ?? "") > today) {
-    return (
-      <div style={{ background: t.bg, minHeight: "100vh" }}>
-        <Nav t={t} dark={dark} toggle={toggle} />
-        <div style={{ padding: "80px 24px", textAlign: "center" }}>
-          <LockIcon size={28} color={t.sub} />
-          <p style={{ fontFamily: hSerif, fontWeight: 500, fontSize: 22, color: t.ink, marginTop: 20, marginBottom: 10 }}>Not yet available</p>
-          <p style={{ fontFamily: hLato, fontWeight: 300, fontSize: 13, color: t.sub, marginBottom: 32 }}>
-            This devotional unlocks on {formatDate(day.publishDate)}.
-          </p>
-          <Link to="/" style={{ fontFamily: hLato, fontSize: 12, letterSpacing: "0.08em", textTransform: "uppercase", color: t.accent, textDecoration: "none" }}>
-            ← Back to today
-          </Link>
-        </div>
-      </div>
-    );
-  }
-
-  const first = day.devotional[0] ?? "";
-  const canDropCap = /[A-Za-z]/.test(first.charAt(0));
-  const navLink = (color: string): React.CSSProperties => ({ fontFamily: hLato, fontWeight: 300, fontSize: 10.5, letterSpacing: "0.14em", textTransform: "uppercase", color, textDecoration: "none" });
-
-  return (
-    <div style={{ background: t.bg, minHeight: "100vh" }}>
-      <Nav
-        t={t}
-        dark={dark}
-        toggle={toggle}
-        share={
-          <ShareButton
-            title={`${day.title} — ${series.title}`}
-            text={`${day.scripture.reference} — "${day.scripture.text.length > 120 ? day.scripture.text.slice(0, 117) + "…" : day.scripture.text}"`}
-            url={window.location.href}
-            t={t}
-          />
-        }
-      />
-
-      {/* Header — ceremonial opening */}
-      <div style={{ textAlign: ta, padding: "38px 26px 0" }}>
-        <p style={{ fontFamily: hLato, fontWeight: 400, fontSize: 10, letterSpacing: "0.26em", textTransform: "uppercase", color: t.sub, marginBottom: 8 }}>{series.title}</p>
-        <p style={{ fontFamily: hSerif, fontStyle: "italic", fontSize: 13.5, color: t.accent, marginBottom: 18 }}>Day {ORDINALS[day.day - 1] ?? day.day}</p>
-        <h1 style={{ fontFamily: hSerif, fontWeight: 500, fontSize: 33, lineHeight: 1.16, letterSpacing: "-0.01em", color: t.ink }}>{day.title}</h1>
-        <Ornament t={t} />
-      </div>
-
-      {/* Scripture */}
-      <div style={{ padding: "0 30px", textAlign: ta }}>
-        <p style={{ fontFamily: hSerif, fontStyle: "italic", fontSize: 17, lineHeight: 1.68, color: t.ink }}>“{day.scripture.text}”</p>
-        <p style={{ fontFamily: hLato, fontWeight: 400, fontSize: 10, letterSpacing: "0.2em", textTransform: "uppercase", color: t.sub, marginTop: 14 }}>{day.scripture.reference} · {day.scripture.translation}</p>
-      </div>
-
-      <Ornament t={t} />
-
-      {/* Devotional — drop cap on first paragraph */}
-      <div style={{ padding: "2px 26px 4px" }}>
-        {canDropCap ? (
-          <p style={body}>
-            <span style={{ float: "left", fontFamily: hSerif, fontWeight: 600, fontSize: 56, lineHeight: "0.82", color: t.accent, paddingRight: 10, paddingTop: 7 }}>{first.charAt(0)}</span>
-            {renderInline(first.slice(1))}
-          </p>
-        ) : (
-          <p style={body}>{renderInline(first)}</p>
-        )}
-        {day.devotional.slice(1).map((p, i) => (
-          <p key={i} style={body}>{renderInline(p)}</p>
-        ))}
-      </div>
-
-      {/* Questions — roman numerals */}
-      <div style={{ margin: "24px 26px 0", borderTop: `1px solid ${t.rule}`, paddingTop: 26 }}>
-        <Label t={t} center>For Reflection</Label>
-        {day.questions.map((q, i) => (
-          <div key={i} style={{ display: "flex", gap: 14, marginBottom: 18 }}>
-            <span style={{ fontFamily: hSerif, fontWeight: 600, fontSize: 13, color: t.accent, flexShrink: 0, width: 16, lineHeight: 1.8, textAlign: "center" }}>{ROMAN[i] ?? i + 1}</span>
-            <p style={{ fontFamily: hSerif, fontSize: 15, lineHeight: 1.7, color: t.ink }}>{renderInline(q)}</p>
-          </div>
-        ))}
-      </div>
-
-      {/* Challenge */}
-      <div style={{ margin: "22px 26px 0", border: `1px solid ${t.rule}`, background: t.faint, padding: "24px 22px" }}>
-        <Label t={t} center>Today's Challenge</Label>
-        <p style={{ fontFamily: hSerif, fontSize: 15, lineHeight: 1.7, color: t.ink, textAlign: ta }}>{renderInline(day.challenge)}</p>
-      </div>
-
-      {/* Memory verse */}
       {day.memoryVerse && (
-        <div style={{ padding: "40px 34px 0", textAlign: ta }}>
-          <Label t={t} center>This Week's Memory Verse</Label>
-          <p style={{ fontFamily: hSerif, fontStyle: "italic", fontSize: 19, lineHeight: 1.62, color: t.accent }}>“{day.memoryVerse.text}”</p>
-          <p style={{ fontFamily: hLato, fontWeight: 300, fontSize: 10.5, letterSpacing: "0.16em", textTransform: "uppercase", color: t.sub, marginTop: 14 }}>{day.memoryVerse.reference}</p>
-        </div>
+        <section className="hf-section hf-card">
+          <h2 className="hf-label">This week’s memory verse</h2>
+          <p className="hf-verse">“{day.memoryVerse.text}”</p>
+          <RefLinks reference={bareRef(day.memoryVerse.reference)} />
+        </section>
       )}
+      <div ref={end} />
 
-      <Ornament t={t} />
-
-      {/* Prayer */}
-      <div style={{ padding: "0 30px 8px", textAlign: ta }}>
-        <Label t={t} center>Prayer</Label>
-        <p style={{ fontFamily: hSerif, fontStyle: "italic", fontSize: 15.5, lineHeight: 1.78, color: t.ink }}>{renderInline(day.prayer)}</p>
-      </div>
-
-      {/* Reactions — keyed so state resets when moving between days */}
-      <ReactionBar key={`${series.slug}/${day.day}`} slug={series.slug} day={day.day} title={day.title} t={t} />
-
-      {/* Prev / next */}
-      <div style={{ margin: "20px 26px 0", borderTop: `1px solid ${t.rule}`, padding: "20px 0 44px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        {prevDay ? (
-          <Link to={`/read/${series.slug}/${prevDay.day}`} style={navLink(t.sub)}>← Day {prevDay.day}</Link>
-        ) : (
-          <Link to="/" style={navLink(t.sub)}>← The Week</Link>
-        )}
-        {nextDay && !nextDayLocked ? (
-          <Link to={`/read/${series.slug}/${nextDay.day}`} style={navLink(t.accent)}>Day {nextDay.day} →</Link>
-        ) : (
-          <span />
-        )}
-      </div>
-    </div>
+      <ReactionBar week={week} day={day} today={today} />
+      <Pager week={week} day={day} today={today} />
+    </Page>
   );
 }
 
-// ─── Series / Archive Page ────────────────────────────────────────────────────
-function SeriesPage() {
-  const { dark, toggle } = useContext(ThemeCtx);
-  const [jumpOpen, setJumpOpen] = useState(false);
-  const t = makeTheme(dark, "#7a6a5a");
+function ReadingPage() {
+  const { slug, dayNum } = useParams();
+  const week = weeks.find((w) => w.slug === slug);
+  const day = week?.days.find((d) => d.day === Number(dayNum));
+  if (!week || !day) return <NotFoundPage />;
+  if (!isOpen(day, todayISO())) return <LockedPage week={week} day={day} />;
+  // The key gives every devotional a fresh page (reactions, read mark).
+  return <Reading key={keyOf(week, day)} week={week} day={day} />;
+}
 
-  // Group sermon series by year of their most recent week
-  const byYear: Record<string, typeof allSeries> = {};
-  for (const sermonSeries of allSeries) {
-    const year = sermonSeries.weeks[0]?.days[0]?.publishDate?.slice(0, 4) ?? "Unknown";
-    if (!byYear[year]) byYear[year] = [];
-    byYear[year].push(sermonSeries);
-  }
-  const years = Object.keys(byYear).sort((a, b) => b.localeCompare(a));
+function LockedPage({ week, day }: Entry) {
+  const today = todayISO();
+  const latest = latestEntry(today);
+  useTitle("Not open yet");
+  return (
+    <Page series={week.sermonSeries}>
+      <div className="hf-empty">
+        <Lock size={32} aria-hidden="true" />
+        <p className="hf-eyebrow">{week.title} · Day {day.day}</p>
+        <h1>Opens {opensOn(day.publishDate, today)}</h1>
+        <p className="hf-meta">“{day.title}” unlocks on {longDate(day.publishDate)}.</p>
+        <Link to={pathOf(latest.week, latest.day)} className="hf-button">Read today’s devotional</Link>
+      </div>
+    </Page>
+  );
+}
 
-  function scrollToSeries(name: string) {
-    const el = document.getElementById(slugify(name));
-    if (el) {
-      const top = el.getBoundingClientRect().top + window.scrollY - 68;
-      window.scrollTo({ top, behavior: "smooth" });
-    }
-    setJumpOpen(false);
-  }
+function NotFoundPage() {
+  const latest = latestEntry(todayISO());
+  useTitle("Page not found");
+  return (
+    <Page>
+      <div className="hf-empty">
+        <Search size={32} aria-hidden="true" />
+        <h1>We couldn’t find that page</h1>
+        <p className="hf-meta">The link may be old or typed wrong.</p>
+        <Link to={pathOf(latest.week, latest.day)} className="hf-button">Read today’s devotional</Link>
+        <Link to="/series" className="hf-textlink">Browse the library</Link>
+      </div>
+    </Page>
+  );
+}
+
+// ─── Library ────────────────────────────────────────────────────────────────
+// Remember what was open so the back button returns to the same spot.
+const libraryMemory: { query: string; series: string[] | null; week: string | null } = { query: "", series: null, week: null };
+
+function LibraryPage() {
+  const today = todayISO();
+  const latest = latestEntry(today);
+  const [read] = useState(loadRead);
+  const [query, setQuery] = useState(libraryMemory.query);
+  const [openSeries, setOpenSeries] = useState<string[]>(libraryMemory.series ?? [latest.week.sermonSeries]);
+  const [openWeek, setOpenWeek] = useState<string | null>(libraryMemory.week ?? latest.week.slug);
+  useTitle("Library");
+  useEffect(() => { Object.assign(libraryMemory, { query, series: openSeries, week: openWeek }); }, [query, openSeries, openWeek]);
+
+  const needle = query.trim().toLowerCase();
+  const results = needle
+    ? entries.filter(({ week, day }) => isOpen(day, today) &&
+        [day.title, day.scripture.reference, week.title, week.sermonSeries].join(" | ").toLowerCase().includes(needle))
+    : [];
+  results.sort((a, b) => (b.day.publishDate ?? "").localeCompare(a.day.publishDate ?? ""));
+
+  const yearOf = (s: (typeof allSeries)[number]) => s.weeks[0]?.days[0]?.publishDate?.slice(0, 4) ?? "";
+  const toggleSeries = (title: string) =>
+    setOpenSeries((open) => (open.includes(title) ? open.filter((t) => t !== title) : [...open, title]));
 
   return (
-    <div style={{ background: t.bg, minHeight: "100vh" }}>
-      <Nav t={t} dark={dark} toggle={toggle} />
+    <Page>
+      <h1 className="hf-page-title">Library</h1>
+      <p className="hf-meta">{entries.length} devotionals from {allSeries.length} sermon series</p>
+      <label className="hf-search">
+        <Search size={18} aria-hidden="true" />
+        <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Title or Scripture, like Romans 8" aria-label="Search devotionals by title or Scripture" />
+      </label>
 
-      <div style={{ padding: "32px 24px 100px" }}>
-        <h1 style={{ fontFamily: hSerif, fontSize: 32, fontWeight: 500, color: t.ink, marginBottom: 36, letterSpacing: "-0.02em" }}>All Series</h1>
-
-        {years.map((year) => (
-          <div key={year}>
-            <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 28, marginTop: year === years[0] ? 0 : 48 }}>
-              <span style={{ fontFamily: hLato, fontWeight: 700, fontSize: 13, letterSpacing: "0.14em", color: t.ink }}>{year}</span>
-              <div style={{ flex: 1, height: 1, background: t.rule }} />
-            </div>
-
-            {byYear[year].map((sermonSeries) => {
-              const sc = getSeriesColor(sermonSeries.title);
-              const accent = dark ? lighten(sc.accent, 0.42) : sc.accent;
-              return (
-                <div key={sermonSeries.title} id={slugify(sermonSeries.title)} style={{ marginBottom: 44 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 16 }}>
-                    <div style={{ width: 8, height: 8, borderRadius: "50%", background: accent, flexShrink: 0 }} />
-                    <p style={{ fontFamily: hLato, fontWeight: 400, fontSize: 11, letterSpacing: "0.12em", textTransform: "uppercase", color: accent }}>{sermonSeries.title}</p>
-                  </div>
-
-                  {sermonSeries.weeks.map((week) => (
-                    <div key={week.slug} style={{ marginBottom: 4, border: `1px solid ${t.rule}`, borderRadius: 12, overflow: "hidden" }}>
-                      <div style={{ padding: "16px 18px", background: t.faint, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                        <span style={{ fontFamily: hSerif, fontSize: 18, fontWeight: 500, color: t.ink }}>{week.title}</span>
-                        <div style={{ textAlign: "right" }}>
-                          <span style={{ fontFamily: hLato, fontWeight: 300, fontSize: 11, color: accent, letterSpacing: "0.06em", display: "block" }}>{week.days.length} days</span>
-                          {weekDateRange(week.days[0]?.publishDate ?? null) && (
-                            <span style={{ fontFamily: hLato, fontWeight: 300, fontSize: 10, color: t.sub, letterSpacing: "0.04em", display: "block", marginTop: 2 }}>
-                              {weekDateRange(week.days[0]?.publishDate ?? null)}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      {week.days.map((day) => {
-                        const archiveToday = new Date().toLocaleDateString("en-CA", { timeZone: "America/Chicago" });
-                        const locked = (day.publishDate ?? "") > archiveToday;
-                        const rowStyle: React.CSSProperties = {
-                          display: "flex",
-                          alignItems: "center",
-                          padding: "13px 18px",
-                          borderTop: `1px solid ${t.rule}`,
-                          textDecoration: "none",
-                          gap: 14,
-                          background: t.bg,
-                          opacity: locked ? 0.45 : 1,
-                          cursor: locked ? "default" : "pointer",
-                        };
-                        const inner = (
-                          <>
-                            <span style={{ fontFamily: hLato, fontSize: 9, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: locked ? t.sub : accent, opacity: locked ? 1 : 0.6, width: 32, flexShrink: 0 }}>Day {day.day}</span>
-                            <div style={{ flex: 1 }}>
-                              <p style={{ fontFamily: hSerif, fontSize: 15, color: locked ? t.sub : t.ink, lineHeight: 1.4, marginBottom: 1 }}>{day.title}</p>
-                              <p style={{ fontFamily: hLato, fontWeight: 300, fontSize: 11, color: t.sub }}>{day.scripture.reference}</p>
-                            </div>
-                            {locked ? <LockIcon size={12} color={t.sub} /> : <ChevronRight color={accent} size={13} />}
-                          </>
-                        );
-                        return locked ? (
-                          <div key={day.day} style={rowStyle}>{inner}</div>
-                        ) : (
-                          <Link key={day.day} to={`/read/${week.slug}/${day.day}`} style={rowStyle}>{inner}</Link>
-                        );
-                      })}
-                    </div>
-                  ))}
-                </div>
-              );
-            })}
-          </div>
-        ))}
-      </div>
-
-      {/* Jump to series button */}
-      <button
-        onClick={() => setJumpOpen(true)}
-        style={{ position: "fixed", bottom: 24, right: 20, display: "flex", alignItems: "center", gap: 6, background: t.ink, color: t.bg, border: "none", borderRadius: 100, padding: "10px 16px", cursor: "pointer", boxShadow: "0 4px 16px rgba(0,0,0,0.25)", zIndex: 50 }}
-      >
-        <svg width="13" height="13" viewBox="0 0 13 13" fill="none">
-          <rect x="1" y="2" width="11" height="1.5" rx="0.75" fill={t.bg} />
-          <rect x="1" y="5.75" width="11" height="1.5" rx="0.75" fill={t.bg} />
-          <rect x="1" y="9.5" width="11" height="1.5" rx="0.75" fill={t.bg} />
-        </svg>
-        <span style={{ fontFamily: hLato, fontWeight: 700, fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase" }}>Jump to Series</span>
-      </button>
-
-      {jumpOpen && (
-        <div onClick={() => setJumpOpen(false)} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", zIndex: 100 }} />
-      )}
-
-      {jumpOpen && (
-        <div style={{ position: "fixed", bottom: 0, left: 0, right: 0, background: t.bg, borderRadius: "20px 20px 0 0", paddingBottom: 32, zIndex: 101, boxShadow: "0 -4px 32px rgba(0,0,0,0.25)" }}>
-          <div style={{ padding: "14px 0 4px", textAlign: "center" }}>
-            <div style={{ width: 36, height: 4, background: t.rule, borderRadius: 2, margin: "0 auto" }} />
-          </div>
-          <p style={{ fontFamily: hLato, fontWeight: 700, fontSize: 10, letterSpacing: "0.14em", textTransform: "uppercase", color: t.sub, textAlign: "center", padding: "10px 0 6px" }}>Sermon Series</p>
-          {allSeries.map((s, i) => {
-            const sc = getSeriesColor(s.title);
-            const accent = dark ? lighten(sc.accent, 0.42) : sc.accent;
-            return (
-              <button
-                key={s.title}
-                onClick={() => scrollToSeries(s.title)}
-                style={{ display: "flex", alignItems: "center", gap: 14, width: "100%", padding: "14px 24px", border: "none", borderTop: i === 0 ? `1px solid ${t.rule}` : "none", borderBottom: `1px solid ${t.rule}`, background: "transparent", cursor: "pointer", textAlign: "left" }}
-              >
-                <div style={{ width: 8, height: 8, borderRadius: "50%", background: accent, flexShrink: 0 }} />
-                <span style={{ fontFamily: hLato, fontWeight: 400, fontSize: 14, letterSpacing: "0.04em", color: t.ink }}>{s.title}</span>
-              </button>
-            );
-          })}
+      {needle ? (
+        <div className="hf-results">
+          <p className="hf-meta" aria-live="polite">{results.length} {results.length === 1 ? "devotional" : "devotionals"} found</p>
+          <ul className="hf-weeks-list">
+            {results.slice(0, 40).map(({ week, day }) => (
+              <li key={keyOf(week, day)}>
+                <Link to={pathOf(week, day)}>
+                  <span className="hf-row-text">
+                    <span className="hf-row-title">{day.title}</span>
+                    <span className="hf-row-ref">{bareRef(day.scripture.reference)} · {week.title} · {fmt(day.publishDate, { month: "short", day: "numeric", year: "numeric" })}</span>
+                  </span>
+                  <ChevronRight size={18} aria-hidden="true" />
+                </Link>
+              </li>
+            ))}
+          </ul>
+          {results.length > 40 && <p className="hf-meta">Showing the newest 40. Type more to narrow it.</p>}
         </div>
+      ) : (
+        allSeries.map((series, i) => {
+          const open = openSeries.includes(series.title);
+          const newest = series.weeks[0]?.days[0]?.publishDate ?? null;
+          const oldest = series.weeks[series.weeks.length - 1]?.days[0]?.publishDate ?? null;
+          const span = [oldest, newest].map((d) => fmt(d, { month: "short", year: "numeric" }));
+          return (
+            <div key={series.title}>
+              {(i === 0 || yearOf(allSeries[i - 1]) !== yearOf(series)) && <h2 className="hf-year">{yearOf(series)}</h2>}
+              <section className="hf-series" style={accentVars(series.title)}>
+                <div className="hf-series-accent">
+                  <button type="button" className="hf-disclosure" aria-expanded={open} onClick={() => toggleSeries(series.title)}>
+                    <span className="hf-dot" />
+                    <span className="hf-row-text">
+                      <b>{series.title}</b>
+                      <span className="hf-row-ref">{series.weeks.length} {series.weeks.length === 1 ? "week" : "weeks"} · {span[0] === span[1] ? span[0] : span.join(" – ")}</span>
+                    </span>
+                    <ChevronDown size={20} aria-hidden="true" />
+                  </button>
+                </div>
+                {open && series.weeks.map((week) => (
+                  <div key={week.slug} className="hf-week">
+                    <button type="button" className="hf-disclosure" aria-expanded={openWeek === week.slug} onClick={() => setOpenWeek(openWeek === week.slug ? null : week.slug)}>
+                      <span className="hf-row-text">
+                        <b>{week.title}</b>
+                        <span className="hf-row-ref">{weekRange(week)}</span>
+                      </span>
+                      <ChevronDown size={18} aria-hidden="true" />
+                    </button>
+                    {openWeek === week.slug && <DayRows week={week} today={today} read={read} />}
+                  </div>
+                ))}
+              </section>
+            </div>
+          );
+        })
       )}
-    </div>
+    </Page>
   );
 }
 
-// ─── Reactions Report (private) ───────────────────────────────────────────────
+// ─── Reactions report (private) ─────────────────────────────────────────────
 // Unlisted page for the pastor. Data is only returned when the report key
-// (Netlify env var REACTIONS_REPORT_KEY) is entered.
-
+// (Worker secret REACTIONS_REPORT_KEY) is entered.
 type ReportPage = {
   slug: string; day: number; weekTitle: string; dayTitle: string; sermonSeries: string;
   publishDate: string | null; counts: Partial<Record<ReactionKey, number>>; total: number; lastAt: string;
 };
-
 const REPORT_KEY_STORE = "hf-report-key";
 
 function ReactionsReportPage() {
-  const { dark, toggle } = useContext(ThemeCtx);
-  const t = makeTheme(dark, "#7a6a5a");
   const [key, setKey] = useState<string>(() => {
     try { return localStorage.getItem(REPORT_KEY_STORE) ?? ""; } catch { return ""; }
   });
@@ -716,6 +740,7 @@ function ReactionsReportPage() {
   const [pages, setPages] = useState<ReportPage[] | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  useTitle("Reader Reactions");
 
   // Keep this page out of search results.
   useEffect(() => {
@@ -762,107 +787,102 @@ function ReactionsReportPage() {
     (b.publishDate ?? "").localeCompare(a.publishDate ?? "") || b.day - a.day);
   const totals = REACTIONS.map((r) => ({ ...r, n: sorted.reduce((s, p) => s + (p.counts[r.key] ?? 0), 0) }));
   const grand = totals.reduce((s, r) => s + r.n, 0);
-  const small: React.CSSProperties = { fontFamily: hLato, fontWeight: 300, fontSize: 11.5, letterSpacing: "0.04em", color: t.sub };
 
   return (
-    <div style={{ background: t.bg, minHeight: "100vh", color: t.ink }}>
-      <Nav t={t} dark={dark} toggle={toggle} />
-      <div style={{ maxWidth: 720, margin: "0 auto", padding: "36px 22px 60px" }}>
-        <Label t={t}>Private</Label>
-        <h1 style={{ fontFamily: hSerif, fontWeight: 500, fontSize: 32, lineHeight: 1.15, marginBottom: 24 }}>Reader Reactions</h1>
+    <Page>
+      <h1 className="hf-page-title">Reader Reactions</h1>
+      <p className="hf-meta">Private. Only people with the report key see this.</p>
 
-        {!key && (
-          <form
-            onSubmit={(e) => { e.preventDefault(); if (draft.trim()) { setKey(draft.trim()); setDraft(""); } }}
-            style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}
-          >
-            <input
-              type="password"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              placeholder="Report key"
-              aria-label="Report key"
-              autoComplete="current-password"
-              style={{ flex: "1 1 220px", minWidth: 0, padding: "11px 12px", fontFamily: hLato, fontSize: 14, color: t.ink, background: t.faint, border: `1px solid ${t.rule}`, borderRadius: 4 }}
-            />
-            <button type="submit" style={{ padding: "11px 18px", fontFamily: hLato, fontSize: 11, letterSpacing: "0.14em", textTransform: "uppercase", color: t.bg, background: t.ink, border: "none", borderRadius: 4, cursor: "pointer" }}>
-              View report
-            </button>
-          </form>
-        )}
+      {!key && (
+        <form
+          onSubmit={(e) => { e.preventDefault(); if (draft.trim()) { setKey(draft.trim()); setDraft(""); } }}
+          style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 20 }}
+        >
+          <input className="hf-input" type="password" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Report key" aria-label="Report key" autoComplete="current-password" />
+          <button type="submit" className="hf-button">View report</button>
+        </form>
+      )}
 
-        {error && <p style={{ ...small, color: t.ink, marginTop: 14 }}>{error}</p>}
-        {loading && <p style={{ ...small, marginTop: 14 }}>Loading…</p>}
+      {error && <p className="hf-meta" role="alert" style={{ marginTop: 14 }}>{error}</p>}
+      {loading && <p className="hf-meta" style={{ marginTop: 14 }}>Loading…</p>}
 
-        {pages && !loading && (
-          <>
-            {/* Totals */}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 10, marginBottom: 30 }}>
-              {totals.map(({ key: k, label, Icon, n }) => (
-                <div key={k} style={{ border: `1px solid ${t.rule}`, background: t.faint, padding: "14px 14px 12px" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, color: t.sub }}>
-                    <Icon size={15} strokeWidth={1.5} aria-hidden="true" />
-                    <span style={{ ...small, fontSize: 11 }}>{label}</span>
-                  </div>
-                  <p style={{ fontFamily: hSerif, fontSize: 28, fontWeight: 500, marginTop: 6, fontVariantNumeric: "tabular-nums" }}>{n}</p>
-                  <p style={{ ...small, fontSize: 10.5 }}>{grand ? Math.round((n / grand) * 100) : 0}% of {grand}</p>
-                </div>
-              ))}
-            </div>
-
-            {/* Per devotional */}
-            <Label t={t}>By devotional · newest first</Label>
-            {sorted.length === 0 && <p style={small}>No reactions yet.</p>}
-            {sorted.map((p) => (
-              <div key={`${p.slug}/${p.day}`} style={{ padding: "16px 0", borderTop: `1px solid ${t.rule}` }}>
-                <Link to={`/read/${p.slug}/${p.day}`} style={{ fontFamily: hSerif, fontWeight: 500, fontSize: 17, color: t.ink, textDecoration: "none" }}>
-                  {p.dayTitle}
-                </Link>
-                <p style={{ ...small, marginTop: 3 }}>
-                  {p.weekTitle} · Day {p.day}{p.publishDate ? ` · ${formatDate(p.publishDate)}` : ""}
-                </p>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 18px", marginTop: 10 }}>
-                  {REACTIONS.map(({ key: k, label, Icon }) => (
-                    <span key={k} title={label} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontFamily: hLato, fontSize: 13, color: (p.counts[k] ?? 0) ? t.ink : t.sub, fontVariantNumeric: "tabular-nums" }}>
-                      <Icon size={14} strokeWidth={1.5} aria-label={label} />
-                      {p.counts[k] ?? 0}
-                    </span>
-                  ))}
-                  <span style={{ ...small, marginLeft: "auto" }}>{p.total} total</span>
-                </div>
+      {pages && !loading && (
+        <>
+          <div className="hf-react-grid" style={{ marginTop: 20 }}>
+            {totals.map(({ key: k, label, n }) => (
+              <div key={k} className="hf-card" style={{ margin: 0, padding: 14 }}>
+                <p className="hf-meta">{label}</p>
+                <p className="hf-page-title" style={{ margin: 0, font: "600 1.75rem var(--serif)" }}>{n}</p>
+                <p className="hf-meta">{grand ? Math.round((n / grand) * 100) : 0}% of {grand}</p>
               </div>
             ))}
+          </div>
 
-            <button type="button" onClick={forget} style={{ ...small, marginTop: 28, background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline" }}>
-              Forget key on this device
-            </button>
-          </>
-        )}
-      </div>
-    </div>
+          <h2 className="hf-h2">By devotional, newest first</h2>
+          {sorted.length === 0 && <p className="hf-meta">No reactions yet.</p>}
+          <ul className="hf-weeks-list">
+            {sorted.map((p) => (
+              <li key={`${p.slug}/${p.day}`}>
+                <Link to={`/read/${p.slug}/${p.day}`}>
+                  <span className="hf-row-text">
+                    <span className="hf-row-title">{p.dayTitle}</span>
+                    <span className="hf-row-ref">{p.weekTitle} · Day {p.day}{p.publishDate ? ` · ${fmt(p.publishDate, { month: "short", day: "numeric" })}` : ""}</span>
+                  </span>
+                  <span className="hf-state">
+                    {REACTIONS.map(({ key: k, label, Icon }) => (
+                      <span key={k} className="hf-state"><Icon size={14} aria-label={label} />{p.counts[k] ?? 0}</span>
+                    ))}
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+          <button type="button" className="hf-textlink" onClick={forget}>Forget key on this device</button>
+        </>
+      )}
+    </Page>
   );
 }
 
-// ─── App ──────────────────────────────────────────────────────────────────────
-export default function App() {
-  const [dark, setDark] = useState<boolean>(() => {
-    try { return localStorage.getItem("hf-theme") === "dark"; } catch { return false; }
-  });
+// ─── App ────────────────────────────────────────────────────────────────────
+// New pages start at the top. The back button keeps your place.
+function ScrollToTop() {
+  const { pathname } = useLocation();
+  const how = useNavigationType();
+  useLayoutEffect(() => {
+    if (how !== "POP") window.scrollTo(0, 0);
+  }, [pathname, how]);
+  return null;
+}
 
-  useEffect(() => {
-    try { localStorage.setItem("hf-theme", dark ? "dark" : "light"); } catch { /* ignore */ }
-    const bg = dark ? "#16130F" : "#FBF9F6";
-    document.documentElement.style.backgroundColor = bg;
-    document.body.style.backgroundColor = bg;
+export default function App() {
+  const [dark, setDark] = useState(() => document.documentElement.dataset.theme === "dark");
+
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#16130f" : "#fbf9f6");
   }, [dark]);
 
+  useLayoutEffect(() => {
+    document.documentElement.style.setProperty("--reading", String(TEXT_SIZES[load<number>(TEXT_STORE, 0)] ?? 1));
+  }, []);
+
+  function toggle() {
+    setDark((was) => {
+      try { localStorage.setItem("hf-theme-choice", was ? "light" : "dark"); } catch { /* ignore */ }
+      return !was;
+    });
+  }
+
   return (
-    <ThemeCtx.Provider value={{ dark, toggle: () => setDark((d) => !d) }}>
+    <ThemeCtx.Provider value={{ dark, toggle }}>
+      <ScrollToTop />
       <Routes>
-        <Route path="/" element={<LandingPage />} />
+        <Route path="/" element={<HomePage />} />
         <Route path="/read/:slug/:dayNum" element={<ReadingPage />} />
-        <Route path="/series" element={<SeriesPage />} />
+        <Route path="/series" element={<LibraryPage />} />
         <Route path="/reactions-report" element={<ReactionsReportPage />} />
+        <Route path="*" element={<NotFoundPage />} />
       </Routes>
     </ThemeCtx.Provider>
   );
