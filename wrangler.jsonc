@@ -10,5 +10,8 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/.netlify/functions/*", "/read/*", "/og-image/*", "/assets/*"]
   },
-  "d1_databases": [{ "binding": "DB", "database_name": "hfc-devotionals", "database_id": "8cdde0a2-0a1f-4f8c-8177-9834d9b28301" }]
+  "d1_databases": [{ "binding": "DB", "database_name": "hfc-devotionals", "database_id": "8cdde0a2-0a1f-4f8c-8177-9834d9b28301" }],
+  // Lets Cloudflare build a preview of a side branch. A preview gets no database on purpose,
+  // so trying the reaction buttons there never touches the real report.
+  "previews": {}
 }
