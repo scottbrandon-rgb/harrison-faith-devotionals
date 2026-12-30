@@ -130,7 +130,7 @@ function buildSvg(entry: {
 
   <!-- Bottom URL -->
   <text x="64" y="600" font-family="Lato" font-weight="400" font-size="13"
-    fill="rgba(255,255,255,0.32)">harrisondevotionals.com</text>
+    fill="rgba(255,255,255,0.32)">harrisonfaith.org</text>
 </svg>`;
 }
 
