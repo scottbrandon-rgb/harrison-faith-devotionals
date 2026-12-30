@@ -8,7 +8,7 @@
     "directory": "dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/.netlify/functions/*", "/read/*", "/og-image/*"]
+    "run_worker_first": ["/.netlify/functions/*", "/read/*", "/og-image/*", "/assets/*"]
   },
   "d1_databases": [{ "binding": "DB", "database_name": "hfc-devotionals", "database_id": "8cdde0a2-0a1f-4f8c-8177-9834d9b28301" }]
 }

@@ -34,3 +34,6 @@ cloudflare/og-data.ts
 # Parcel cache and bundle output
 .parcel-cache
 bundle.html
+
+# One content file per week, written by scripts/build-content.mjs
+src/generated/

@@ -1,0 +1,5 @@
+# Files here have a content hash (assets) or are never edited in place (fonts: rename to change).
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable

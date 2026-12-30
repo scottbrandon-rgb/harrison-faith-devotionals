@@ -5,6 +5,7 @@ import {
   ChevronDown, Search, ExternalLink, ArrowRight, ALargeSmall, type LucideIcon,
 } from "lucide-react";
 import { allSeries, getSeriesColor, type Day, type WeeklySeries } from "./data";
+import { useWeek, warmWeek } from "./weeks";
 import mark from "./assets/hf-mark.png";
 import { IN_TEXT, refUrl, splitRefs } from "./refs";
 
@@ -49,11 +50,6 @@ function latestEntry(today: string): Entry {
   const open = entries.filter((e) => e.day.publishDate && e.day.publishDate <= today);
   open.sort((a, b) => b.day.publishDate!.localeCompare(a.day.publishDate!));
   return open[0] ?? entries[0];
-}
-
-function minutes(day: Day) {
-  const words = [...day.devotional, ...day.questions, day.challenge, day.prayer].join(" ").split(/\s+/).length;
-  return Math.max(1, Math.round(words / 200));
 }
 
 // A few references already end in "ESV"; drop it so it is not printed twice.
@@ -228,7 +224,7 @@ function DayRows({ week, today, read }: { week: WeeklySeries; today: string; rea
             <span className="hf-dow">{dated ? fmt(day.publishDate, { weekday: "short" }) : "Day"}<b>{dated ? fmt(day.publishDate, { day: "numeric" }) : day.day}</b></span>
             <span className="hf-row-text">
               <span className="hf-row-title">{day.title}</span>
-              <span className="hf-row-ref">{bareRef(day.scripture.reference)}</span>
+              <span className="hf-row-ref">{bareRef(day.reference)}</span>
             </span>
             <span className="hf-state">
               {!open ? <Lock size={16} aria-label={`Opens ${longDate(day.publishDate)}`} />
@@ -240,7 +236,7 @@ function DayRows({ week, today, read }: { week: WeeklySeries; today: string; rea
         );
         return (
           <li key={day.day}>
-            {open ? <Link to={pathOf(week, day)} className={cls}>{inner}</Link> : <div className={cls}>{inner}</div>}
+            {open ? <Link to={pathOf(week, day)} className={cls} onPointerEnter={warmWeek(week.slug)}>{inner}</Link> : <div className={cls}>{inner}</div>}
           </li>
         );
       })}
@@ -256,7 +252,9 @@ function HomePage() {
   useTitle();
   const isToday = day.publishDate === today;
   const done = read.has(keyOf(week, day));
-  const verse = week.days.find((d) => d.memoryVerse)?.memoryVerse;
+  const { days, failed } = useWeek(week.slug);
+  const quote = days?.find((d) => d.day === day.day)?.text;
+  const verse = days?.find((d) => d.memoryVerse)?.memoryVerse;
   const earlier = weeks
     .filter((w) => (w.days[0]?.publishDate ?? "") < (week.days[0]?.publishDate ?? ""))
     .sort((a, b) => (b.days[0]?.publishDate ?? "").localeCompare(a.days[0]?.publishDate ?? ""))
@@ -267,9 +265,9 @@ function HomePage() {
       <section className="hf-today">
         <p className="hf-eyebrow">{isToday ? "Today" : "Latest"} · {longDate(day.publishDate)}</p>
         <h1>{day.title}</h1>
-        <p className="hf-meta">{week.title} · Day {day.day} of {week.days.length} · {minutes(day)} min read</p>
-        {day.scripture.text && <blockquote>“{day.scripture.text}”</blockquote>}
-        {day.scripture.reference && <p className="hf-cite">{bareRef(day.scripture.reference)} · {day.scripture.translation}</p>}
+        <p className="hf-meta">{week.title} · Day {day.day} of {week.days.length} · {day.minutes} min read</p>
+        {quote ? <blockquote>“{quote}”</blockquote> : !days && !failed ? <blockquote className="is-loading" aria-hidden="true" /> : null}
+        {day.reference && <p className="hf-cite">{bareRef(day.reference)} · {day.translation}</p>}
         <Link to={pathOf(week, day)} className="hf-button">
           {done ? "Read it again" : isToday ? "Read today’s devotional" : "Read this devotional"}
           <ArrowRight size={18} aria-hidden="true" />
@@ -296,7 +294,7 @@ function HomePage() {
           <ul className="hf-weeks-list">
             {earlier.map((w) => (
               <li key={w.slug}>
-                <Link to={pathOf(w, w.days[0])}>
+                <Link to={pathOf(w, w.days[0])} onPointerEnter={warmWeek(w.slug)}>
                   <span className="hf-row-text">
                     <span className="hf-row-title">{w.title}</span>
                     <span className="hf-row-ref">{w.sermonSeries} · {weekRange(w)}</span>
@@ -496,8 +494,11 @@ function Reading({ week, day }: Entry) {
   const today = todayISO();
   const [read, setRead] = useState(loadRead);
   const end = useRef<HTMLDivElement>(null);
-  const { translation, text } = day.scripture;
-  const reference = bareRef(day.scripture.reference);
+  const { days, failed } = useWeek(week.slug);
+  const content = days?.find((d) => d.day === day.day);
+  const text = content?.text;
+  const { translation } = day;
+  const reference = bareRef(day.reference);
   const current = latestEntry(today).week.slug === week.slug;
   useTitle(day.title);
 
@@ -514,7 +515,7 @@ function Reading({ week, day }: Entry) {
     });
     watcher.observe(node);
     return () => watcher.disconnect();
-  }, [week, day]);
+  }, [week, day, content]);
 
   return (
     <Page series={week.sermonSeries}>
@@ -531,58 +532,74 @@ function Reading({ week, day }: Entry) {
       <header className="hf-title">
         <p className="hf-eyebrow">{week.sermonSeries} · {week.title}</p>
         <h1>{day.title}</h1>
-        <p className="hf-meta">{longDate(day.publishDate)} · {minutes(day)} min read</p>
+        <p className="hf-meta">{longDate(day.publishDate)} · {day.minutes} min read</p>
       </header>
 
       <WeekStrip week={week} current={day.day} today={today} read={read} />
 
-      {(text || reference) && (
-        <figure className="hf-scripture">
-          {text && <blockquote>“{text}”</blockquote>}
-          <figcaption>
-            <RefLinks reference={reference} translation={translation} />
-          </figcaption>
-        </figure>
+      {!content ? (
+        failed ? (
+          <div className="hf-empty">
+            <p className="hf-meta" role="alert">This devotional didn’t load. Check your connection.</p>
+            <button type="button" className="hf-button" onClick={() => location.reload()}>Try again</button>
+          </div>
+        ) : (
+          <div className="hf-loading" role="status">
+            <span className="sr-only">Loading the devotional</span>
+            <i /><i /><i /><i /><i /><i />
+          </div>
+        )
+      ) : (
+        <>
+          {(text || reference) && (
+            <figure className="hf-scripture">
+              {text && <blockquote>“{text}”</blockquote>}
+              <figcaption>
+                <RefLinks reference={reference} translation={translation} />
+              </figcaption>
+            </figure>
+          )}
+
+          <article><Rich text={content.devotional} dropCap /></article>
+
+          {content.questions.length > 0 && (
+            <section className="hf-section">
+              <h2 className="hf-label">For reflection</h2>
+              <ol className="hf-questions">
+                {content.questions.map((q, i) => (
+                  <li key={i}><span aria-hidden="true">{["I", "II", "III", "IV", "V", "VI", "VII"][i] ?? i + 1}</span><span>{inline(q)}</span></li>
+                ))}
+              </ol>
+            </section>
+          )}
+
+          {content.challenge && (
+            <section className="hf-section hf-card">
+              <h2 className="hf-label">Today’s challenge</h2>
+              <Rich text={content.challenge} />
+            </section>
+          )}
+
+          {content.prayer && (
+            <section className="hf-section hf-prayer">
+              <h2 className="hf-label">Prayer</h2>
+              <Rich text={content.prayer} />
+            </section>
+          )}
+
+          {content.memoryVerse && (
+            <section className="hf-section hf-card">
+              <h2 className="hf-label">This week’s memory verse</h2>
+              <p className="hf-verse">“{content.memoryVerse.text}”</p>
+              <RefLinks reference={bareRef(content.memoryVerse.reference)} />
+            </section>
+          )}
+          <div ref={end} />
+
+          <ReactionBar week={week} day={day} today={today} />
+          <Pager week={week} day={day} today={today} />
+        </>
       )}
-
-      <article><Rich text={day.devotional} dropCap /></article>
-
-      {day.questions.length > 0 && (
-        <section className="hf-section">
-          <h2 className="hf-label">For reflection</h2>
-          <ol className="hf-questions">
-            {day.questions.map((q, i) => (
-              <li key={i}><span aria-hidden="true">{["I", "II", "III", "IV", "V", "VI", "VII"][i] ?? i + 1}</span><span>{inline(q)}</span></li>
-            ))}
-          </ol>
-        </section>
-      )}
-
-      {day.challenge && (
-        <section className="hf-section hf-card">
-          <h2 className="hf-label">Today’s challenge</h2>
-          <Rich text={day.challenge} />
-        </section>
-      )}
-
-      {day.prayer && (
-        <section className="hf-section hf-prayer">
-          <h2 className="hf-label">Prayer</h2>
-          <Rich text={day.prayer} />
-        </section>
-      )}
-
-      {day.memoryVerse && (
-        <section className="hf-section hf-card">
-          <h2 className="hf-label">This week’s memory verse</h2>
-          <p className="hf-verse">“{day.memoryVerse.text}”</p>
-          <RefLinks reference={bareRef(day.memoryVerse.reference)} />
-        </section>
-      )}
-      <div ref={end} />
-
-      <ReactionBar week={week} day={day} today={today} />
-      <Pager week={week} day={day} today={today} />
     </Page>
   );
 }
@@ -647,7 +664,7 @@ function LibraryPage() {
   const needle = query.trim().toLowerCase();
   const results = needle
     ? entries.filter(({ week, day }) => isOpen(day, today) &&
-        [day.title, day.scripture.reference, week.title, week.sermonSeries].join(" | ").toLowerCase().includes(needle))
+        [day.title, day.reference, week.title, week.sermonSeries].join(" | ").toLowerCase().includes(needle))
     : [];
   results.sort((a, b) => (b.day.publishDate ?? "").localeCompare(a.day.publishDate ?? ""));
 
@@ -670,10 +687,10 @@ function LibraryPage() {
           <ul className="hf-weeks-list">
             {results.slice(0, 40).map(({ week, day }) => (
               <li key={keyOf(week, day)}>
-                <Link to={pathOf(week, day)}>
+                <Link to={pathOf(week, day)} onPointerEnter={warmWeek(week.slug)}>
                   <span className="hf-row-text">
                     <span className="hf-row-title">{day.title}</span>
-                    <span className="hf-row-ref">{bareRef(day.scripture.reference)} · {week.title} · {fmt(day.publishDate, { month: "short", day: "numeric", year: "numeric" })}</span>
+                    <span className="hf-row-ref">{bareRef(day.reference)} · {week.title} · {fmt(day.publishDate, { month: "short", day: "numeric", year: "numeric" })}</span>
                   </span>
                   <ChevronRight size={18} aria-hidden="true" />
                 </Link>
