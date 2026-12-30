@@ -5,7 +5,7 @@ sermon_series: The Way of Blessing
 day: 5
 publish_date: 2025-07-07
 title: Compassion in Action
-scripture_reference: Matthe 5:7
+scripture_reference: Matthew 5:7
 scripture_translation: ESV
 scripture_text: "Blessed are the merciful, for they shall receive mercy."
 ---
