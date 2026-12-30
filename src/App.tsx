@@ -193,7 +193,6 @@ function Footer() {
     <footer className="hf-footer">
       <b>Harrison Faith Church</b>
       <a href="https://harrisonfaith.org">harrisonfaith.org</a>
-      <a href="https://harrisonfaith.church/faith-family-devo">Faith Family Devotional</a>
     </footer>
   );
 }
