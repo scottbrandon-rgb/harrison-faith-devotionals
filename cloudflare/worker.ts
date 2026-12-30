@@ -21,11 +21,16 @@ export default {
     if (pathname.startsWith("/og-image/")) return ogImage(request);
     if (pathname.startsWith("/read/")) return socialMeta(request, env.ASSETS);
     const response = await env.ASSETS.fetch(request);
+    if (!pathname.startsWith("/assets/")) return response;
     // A script or style that a newer publish removed must not come back as the home
     // page, or the browser would keep that page in place of the file for a year.
-    if (pathname.startsWith("/assets/") && response.headers.get("content-type")?.startsWith("text/html")) {
+    if (response.headers.get("content-type")?.startsWith("text/html")) {
       return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
     }
-    return response;
+    // These names change whenever their contents do, so a browser may keep them.
+    // Set here because public/_headers does not reach every response a Worker returns.
+    const kept = new Response(response.body, response);
+    kept.headers.set("cache-control", "public, max-age=31536000, immutable");
+    return kept;
   },
 };
